@@ -60,6 +60,7 @@ API docs: http://localhost:8000/docs
 Warehouse data note:
 - Warehouse generator now outputs `backend/data/warehouse_orders_v2.csv` (60-SKU catalog, 10x6 layout).
 - Metadata endpoint: `GET /api/meta/summary` exposes active dataset counts, model artifact status, and warehouse catalog/layout details used by the frontend.
+- `backend/data/sequence_model.pkl` is intentionally not tracked in Git because it exceeds GitHub file size limits; share it separately or regenerate it locally when needed.
 
 ### 2. Frontend Setup
 ```powershell

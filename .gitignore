@@ -13,3 +13,4 @@ frontend/.vite/
 
 .env
 .env.*
+backend/data/sequence_model.pkl
