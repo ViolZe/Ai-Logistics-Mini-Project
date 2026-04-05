@@ -7,8 +7,10 @@ Run: uvicorn main:app --reload --port 8000
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from routers.warehouse_router import router as warehouse_router
+from api_models import HealthResponse, RootResponse
 from routers.delivery_router import router as delivery_router
+from routers.meta_router import router as meta_router
+from routers.warehouse_router import router as warehouse_router
 
 app = FastAPI(
     title="Hybrid AI Logistics Route Optimization API",
@@ -37,9 +39,10 @@ app.add_middleware(
 
 app.include_router(warehouse_router)
 app.include_router(delivery_router)
+app.include_router(meta_router)
 
 
-@app.get("/")
+@app.get("/", response_model=RootResponse)
 def root():
     return {
         "system": "Hybrid AI Logistics Route Optimization",
@@ -49,6 +52,6 @@ def root():
     }
 
 
-@app.get("/health")
+@app.get("/health", response_model=HealthResponse)
 def health():
     return {"status": "ok"}

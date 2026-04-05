@@ -4,45 +4,14 @@ Models a grid warehouse and solves the picking path using
 a Nearest Neighbor heuristic (greedy TSP approximation).
 """
 
-import math
 import random
+import statistics
 
-# --- Warehouse grid definition ---
-# 30 items mapped to (aisle, shelf) positions on a 6x5 grid
-WAREHOUSE_LAYOUT: dict[str, tuple[int, int]] = {
-    "Engine Oil":            (0, 0),
-    "Oil Filter":            (0, 1),
-    "Air Filter":            (0, 2),
-    "Spark Plug":            (0, 3),
-    "Brake Pad":             (0, 4),
-    "Wiper Blade":           (1, 0),
-    "Coolant":               (1, 1),
-    "Transmission Fluid":    (1, 2),
-    "Battery":               (1, 3),
-    "Headlight Bulb":        (1, 4),
-    "Tail Light":            (2, 0),
-    "Fuel Filter":           (2, 1),
-    "Timing Belt":           (2, 2),
-    "Alternator":            (2, 3),
-    "Starter Motor":         (2, 4),
-    "Radiator":              (3, 0),
-    "Thermostat":            (3, 1),
-    "Water Pump":            (3, 2),
-    "Power Steering Fluid":  (3, 3),
-    "Clutch Plate":          (3, 4),
-    "Shock Absorber":        (4, 0),
-    "CV Joint":              (4, 1),
-    "Tie Rod":               (4, 2),
-    "Ball Joint":            (4, 3),
-    "Brake Disc":            (4, 4),
-    "Exhaust Pipe":          (5, 0),
-    "Oxygen Sensor":         (5, 1),
-    "MAF Sensor":            (5, 2),
-    "Cabin Filter":          (5, 3),
-    "TPMS Sensor":           (5, 4),
-}
+from warehouse.catalog import WAREHOUSE_LAYOUT, GRID_AISLES, GRID_SHELVES
+
 
 DEPOT = (0, -1)  # entry/exit point
+BASELINE_RANDOM_TRIALS = 100
 
 
 def _manhattan(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -52,7 +21,7 @@ def _manhattan(a: tuple[int, int], b: tuple[int, int]) -> float:
 def nearest_neighbor_path(items: list[str]) -> dict:
     """
     Computes optimized picking path using Nearest Neighbor heuristic.
-    Returns ordered item list, path coordinates, and total distance.
+    Returns ordered item list, path coordinates, and baseline comparison stats.
     """
     # Filter items that exist in the warehouse
     valid_items = [item for item in items if item in WAREHOUSE_LAYOUT]
@@ -87,22 +56,32 @@ def nearest_neighbor_path(items: list[str]) -> dict:
     total_distance += _manhattan(current_pos, DEPOT)
     path_coords.append({"item": "DEPOT", "aisle": DEPOT[0], "shelf": DEPOT[1]})
 
-    # --- Baseline: random path distance for comparison ---
-    shuffled = valid_items.copy()
-    random.shuffle(shuffled)
-    baseline_dist = _manhattan(DEPOT, WAREHOUSE_LAYOUT[shuffled[0]])
-    for i in range(len(shuffled) - 1):
-        baseline_dist += _manhattan(WAREHOUSE_LAYOUT[shuffled[i]], WAREHOUSE_LAYOUT[shuffled[i+1]])
-    baseline_dist += _manhattan(WAREHOUSE_LAYOUT[shuffled[-1]], DEPOT)
+    # --- Baseline: average random-path distance over multiple trials ---
+    baseline_trials: list[float] = []
+    for _ in range(BASELINE_RANDOM_TRIALS):
+        shuffled = valid_items.copy()
+        random.shuffle(shuffled)
 
-    improvement_pct = round((1 - total_distance / baseline_dist) * 100, 2) if baseline_dist > 0 else 0
+        trial_dist = _manhattan(DEPOT, WAREHOUSE_LAYOUT[shuffled[0]])
+        for i in range(len(shuffled) - 1):
+            trial_dist += _manhattan(WAREHOUSE_LAYOUT[shuffled[i]], WAREHOUSE_LAYOUT[shuffled[i + 1]])
+        trial_dist += _manhattan(WAREHOUSE_LAYOUT[shuffled[-1]], DEPOT)
+        baseline_trials.append(float(trial_dist))
+
+    baseline_mean = float(statistics.mean(baseline_trials))
+    baseline_std = float(statistics.pstdev(baseline_trials)) if len(baseline_trials) > 1 else 0.0
+    improvement_pct = round((1 - total_distance / baseline_mean) * 100, 2) if baseline_mean > 0 else 0
 
     return {
         "optimized_order": path_items,
         "path_coordinates": path_coords,
         "optimized_distance_units": round(total_distance, 2),
-        "baseline_random_distance_units": round(baseline_dist, 2),
+        "baseline_random_distance_units": round(baseline_mean, 2),
+        "baseline_random_mean_distance_units": round(baseline_mean, 2),
+        "baseline_random_std_distance_units": round(baseline_std, 2),
+        "baseline_random_trials": BASELINE_RANDOM_TRIALS,
         "improvement_percent": improvement_pct,
         "unknown_items": unknown_items,
         "warehouse_layout": WAREHOUSE_LAYOUT,
+        "grid_size": {"aisles": GRID_AISLES, "shelves": GRID_SHELVES},
     }

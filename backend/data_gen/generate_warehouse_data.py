@@ -1,77 +1,157 @@
 """
 generate_warehouse_data.py
-Generates simulated warehouse order history with:
-  - Pareto (80/20) demand distribution: top ~6 items = ~80% of picks
-  - Three customer segments: Fleet Operator, Individual Garage, Urgent/Express
-  - Time-of-day demand curves: fleet orders dominate mornings, urgent orders in evenings
-  - Day-of-week patterns: weekdays busier than weekends, Monday peak
-  - Item affinity groups: co-purchased items to make FP-Growth non-trivial
+Generates a skewed warehouse order history with:
+  - 20,000 orders across a shared 60-SKU catalog
+  - Strong long-tail SKU demand with realistic anchor products
+  - Multi-segment customer behavior and affinity-based co-purchase patterns
+  - Event days such as month-end servicing, bulk fleet days, and promotions
+  - Time-of-day and day-of-week skew closer to real warehouse operations
 
 Run: python data_gen/generate_warehouse_data.py
 """
 
-import pandas as pd
-import numpy as np
+from __future__ import annotations
+
 import random
+from collections import Counter
 from datetime import datetime, timedelta
-import os
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+try:
+    from warehouse.catalog import PRODUCTS
+except ImportError:
+    catalog_path = Path(__file__).resolve().parents[1] / "warehouse" / "catalog.py"
+    spec = spec_from_file_location("warehouse_catalog", catalog_path)
+    warehouse_catalog = module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(warehouse_catalog)
+    PRODUCTS = warehouse_catalog.PRODUCTS
 
 random.seed(42)
 np.random.seed(42)
 
-# ── Product catalog (30 SKUs) ─────────────────────────────────────────────────
-PRODUCTS = [
-    "Engine Oil",   "Oil Filter",   "Air Filter",  "Spark Plug",   "Brake Pad",
-    "Wiper Blade",  "Coolant",      "Transmission Fluid", "Battery", "Headlight Bulb",
-    "Tail Light",   "Fuel Filter",  "Timing Belt", "Alternator",  "Starter Motor",
-    "Radiator",     "Thermostat",   "Water Pump",  "Power Steering Fluid", "Clutch Plate",
-    "Shock Absorber", "CV Joint",   "Tie Rod",     "Ball Joint",  "Brake Disc",
-    "Exhaust Pipe", "Oxygen Sensor","MAF Sensor",  "Cabin Filter","TPMS Sensor",
-]
+# Shared 60-SKU product catalog
+CATALOG = PRODUCTS
+OUTPUT_FILENAME = "warehouse_orders_v2.csv"
+ORDER_COUNT = 20_000
 
-# ── Pareto item weights (80/20 rule) ──────────────────────────────────────────
-# Pareto distribution: shape=1.5 gives realistic skew.
-# Top 6 items will account for ~80% of individual item picks.
-_raw_weights = np.random.pareto(a=1.5, size=len(PRODUCTS)) + 1
-ITEM_WEIGHTS = (_raw_weights / _raw_weights.sum()).tolist()
-
-# ── Affinity groups (items frequently bought together) ────────────────────────
-AFFINITY_GROUPS = [
-    ["Engine Oil", "Oil Filter", "Air Filter"],           # routine service
-    ["Spark Plug", "Timing Belt", "Air Filter"],          # tune-up
-    ["Brake Pad", "Brake Disc"],                          # brake refresh
-    ["Battery", "Alternator", "Starter Motor"],           # electrical
-    ["Headlight Bulb", "Tail Light"],                     # lighting
-    ["Radiator", "Coolant", "Thermostat", "Water Pump"],  # cooling system
-    ["Shock Absorber", "Tie Rod", "Ball Joint"],          # suspension
-    ["Oxygen Sensor", "MAF Sensor", "Fuel Filter"],       # sensors/fuel
-    ["Clutch Plate", "Transmission Fluid"],               # drivetrain
-    ["CV Joint", "Power Steering Fluid"],                 # steering/axle
-]
-
-# ── Customer segments ─────────────────────────────────────────────────────────
-# Each segment defines: probability, order size range, and behaviour type
-SEGMENTS = {
-    "fleet":   {"prob": 0.35, "size": (5, 10), "affinity_bias": 0.80},
-    "garage":  {"prob": 0.45, "size": (2, 5),  "affinity_bias": 0.60},
-    "urgent":  {"prob": 0.20, "size": (1, 2),  "affinity_bias": 0.25},
+ANCHOR_SKUS = {
+    "Engine Oil",
+    "Oil Filter",
+    "Air Filter",
+    "Fuel Filter",
+    "Brake Pad",
+    "Transmission Fluid",
+    "Battery",
+    "Brake Disc",
 }
 
-# ── Time-of-day weights (hour → relative demand) ──────────────────────────────
-# Fleet operators place bulk orders early morning
-# Individual garages peak mid-morning to afternoon
-# Urgent orders spike in late afternoon / early evening
+PROMO_SKUS = {
+    "Cabin Filter",
+    "Wiper Blade",
+    "Windshield Washer Pump",
+    "Headlight Bulb",
+    "Tail Light",
+}
+
+FLEET_BULK_SKUS = {
+    "Engine Oil",
+    "Oil Filter",
+    "Brake Pad",
+    "Brake Disc",
+    "Fuel Filter",
+    "Battery",
+    "Transmission Fluid",
+    "Coolant",
+}
+
+RARE_SKUS = {
+    "Door Actuator",
+    "Knuckle Arm",
+    "Gear Shift Cable",
+    "Evaporator Core",
+    "Fuse Box",
+    "Wheel Cylinder",
+}
+
+
+def _build_item_weights() -> list[float]:
+    # Zipf-like base demand for a realistic long tail.
+    ranks = np.arange(1, len(CATALOG) + 1)
+    zipf = (1 / np.power(ranks, 1.12)).astype(float)
+    zipf /= zipf.sum()
+
+    weights = {item: float(base) for item, base in zip(CATALOG, zipf)}
+
+    for item in ANCHOR_SKUS:
+        weights[item] *= 2.8
+    for item in PROMO_SKUS:
+        weights[item] *= 1.35
+    for item in RARE_SKUS:
+        weights[item] *= 0.25
+
+    total = sum(weights.values())
+    return [weights[item] / total for item in CATALOG]
+
+
+ITEM_WEIGHTS = _build_item_weights()
+
+# 20 affinity groups spanning old and new SKUs
+AFFINITY_GROUPS = [
+    ["Engine Oil", "Oil Filter", "Air Filter", "Cabin Filter"],
+    ["Spark Plug", "Timing Belt", "Idler Pulley", "Serpentine Belt"],
+    ["Brake Pad", "Brake Disc", "Brake Caliper", "ABS Sensor"],
+    ["Battery", "Alternator", "Starter Motor", "Relay Switch"],
+    ["Headlight Bulb", "Tail Light", "Horn", "Fuse Box"],
+    ["Radiator", "Coolant", "Thermostat", "Water Pump"],
+    ["Shock Absorber", "Tie Rod", "Ball Joint", "Control Arm"],
+    ["Oxygen Sensor", "MAF Sensor", "Fuel Filter", "Injector Nozzle"],
+    ["Clutch Plate", "Transmission Fluid", "Differential Oil", "Gear Shift Cable"],
+    ["CV Joint", "Power Steering Fluid", "Steering Rack", "Knuckle Arm"],
+    ["Fuel Pump", "Throttle Body", "EGR Valve", "Catalytic Converter"],
+    ["Muffler", "Exhaust Pipe", "Oxygen Sensor"],
+    ["AC Compressor", "Condenser", "Evaporator Core", "Blower Motor"],
+    ["Door Actuator", "Window Regulator", "Side Mirror"],
+    ["Windshield Washer Pump", "Wiper Blade"],
+    ["Brake Master Cylinder", "Wheel Cylinder", "Brake Caliper"],
+    ["Wheel Bearing", "Strut Mount", "Control Arm"],
+    ["TPMS Sensor", "Wheel Bearing", "Knuckle Arm"],
+    ["Fuel Filter", "Fuel Pump", "Injector Nozzle"],
+    ["Fuse Box", "Relay Switch", "Horn"],
+]
+
+# Segment mix designed to keep basket sizes meaningful for path optimization
+SEGMENTS = {
+    "fleet": {"prob": 0.31, "size": (7, 14), "affinity_bias": 0.88},
+    "garage": {"prob": 0.47, "size": (3, 8), "affinity_bias": 0.72},
+    "urgent": {"prob": 0.22, "size": (1, 4), "affinity_bias": 0.35},
+}
+
 HOUR_WEIGHTS = {
-    6: 0.04,  7: 0.08,  8: 0.12,  9: 0.13,
-   10: 0.11, 11: 0.09, 12: 0.06, 13: 0.07,
-   14: 0.08, 15: 0.08, 16: 0.07, 17: 0.05, 18: 0.02,
+    6: 0.05,
+    7: 0.11,
+    8: 0.15,
+    9: 0.14,
+    10: 0.11,
+    11: 0.08,
+    12: 0.05,
+    13: 0.05,
+    14: 0.06,
+    15: 0.08,
+    16: 0.07,
+    17: 0.04,
+    18: 0.01,
 }
 _HOURS = list(HOUR_WEIGHTS.keys())
 _HOUR_PROBS = np.array(list(HOUR_WEIGHTS.values()))
 _HOUR_PROBS /= _HOUR_PROBS.sum()
 
-# ── Day-of-week weights (0=Mon … 6=Sun) ──────────────────────────────────────
-DOW_WEIGHTS = [0.22, 0.20, 0.18, 0.16, 0.14, 0.06, 0.04]  # Mon heaviest, Sun lightest
+# 0=Mon ... 6=Sun
+DOW_WEIGHTS = [0.24, 0.21, 0.18, 0.15, 0.12, 0.06, 0.04]
 
 
 def _pick_segment() -> str:
@@ -84,10 +164,53 @@ def _pick_segment() -> str:
     return "garage"
 
 
-def _pick_items_pareto(n: int, exclude: list[str]) -> list[str]:
-    """Pick n items using Pareto-weighted sampling (without replacement)."""
-    pool = [p for p in PRODUCTS if p not in exclude]
-    weights = [ITEM_WEIGHTS[PRODUCTS.index(p)] for p in pool]
+def _event_profile(timestamp: datetime) -> dict:
+    profile = {
+        "name": "standard",
+        "weight_boosts": {},
+        "segment_boosts": {},
+        "extra_items": 0,
+        "affinity_boost": 0.0,
+    }
+
+    if timestamp.day >= 26:
+        profile["name"] = "month_end_service"
+        profile["weight_boosts"] = {
+            "Engine Oil": 2.2,
+            "Oil Filter": 2.0,
+            "Air Filter": 1.8,
+            "Brake Pad": 1.6,
+            "Brake Disc": 1.4,
+            "Fuel Filter": 1.5,
+        }
+        profile["segment_boosts"] = {"garage": 1.15, "fleet": 1.10}
+        profile["extra_items"] = 1
+        profile["affinity_boost"] = 0.08
+
+    if timestamp.weekday() == 0 and timestamp.hour <= 10:
+        profile["name"] = "fleet_bulk_day"
+        profile["weight_boosts"] = {item: 2.1 for item in FLEET_BULK_SKUS}
+        profile["segment_boosts"] = {"fleet": 1.45}
+        profile["extra_items"] = 2
+        profile["affinity_boost"] = 0.10
+
+    if timestamp.weekday() in (5, 6):
+        profile["segment_boosts"] = {"urgent": 1.20}
+        profile["extra_items"] = max(profile["extra_items"] - 1, 0)
+
+    # Light retail promo bursts around the middle of the month.
+    if 12 <= timestamp.day <= 16 and 10 <= timestamp.hour <= 16:
+        profile["name"] = "promo_window"
+        profile["weight_boosts"] = {item: 1.8 for item in PROMO_SKUS}
+        profile["segment_boosts"] = {"garage": 1.08, "urgent": 1.10}
+
+    return profile
+
+
+def _pick_items_weighted(n: int, exclude: list[str], weight_boosts: dict[str, float] | None = None) -> list[str]:
+    pool = [p for p in CATALOG if p not in exclude]
+    boosts = weight_boosts or {}
+    weights = [ITEM_WEIGHTS[CATALOG.index(p)] * boosts.get(p, 1.0) for p in pool]
     total = sum(weights)
     norm_weights = [w / total for w in weights]
     chosen = np.random.choice(pool, size=min(n, len(pool)), replace=False, p=norm_weights)
@@ -95,28 +218,37 @@ def _pick_items_pareto(n: int, exclude: list[str]) -> list[str]:
 
 
 def generate_order(order_id: str, timestamp: datetime) -> dict:
-    segment = _pick_segment()
+    event = _event_profile(timestamp)
+
+    segment_weights = []
+    segment_names = list(SEGMENTS.keys())
+    for seg in segment_names:
+        base_prob = SEGMENTS[seg]["prob"]
+        segment_weights.append(base_prob * event["segment_boosts"].get(seg, 1.0))
+    segment_weights = np.array(segment_weights, dtype=float)
+    segment_weights /= segment_weights.sum()
+    segment = str(np.random.choice(segment_names, p=segment_weights))
+
     cfg = SEGMENTS[segment]
     size_min, size_max = cfg["size"]
-    n_items = random.randint(size_min, size_max)
-    affinity_bias = cfg["affinity_bias"]
+    n_items = random.randint(size_min, size_max) + event["extra_items"]
+    affinity_bias = min(0.97, cfg["affinity_bias"] + event["affinity_boost"])
 
-    items = []
+    items: list[str] = []
 
     # Affinity-group picks
     if random.random() < affinity_bias and n_items >= 2:
         group = random.choice(AFFINITY_GROUPS)
-        valid = [i for i in group if i in PRODUCTS]
-        # Take 2..all from affinity group
-        take = random.randint(min(2, len(valid)), len(valid))
-        items = random.sample(valid, take)
+        valid = [i for i in group if i in CATALOG]
+        if valid:
+            take = random.randint(min(2, len(valid)), len(valid))
+            items = random.sample(valid, take)
 
-    # Fill remaining slots with Pareto-weighted random items
+    # Fill remaining with weighted random items
     remaining = n_items - len(items)
     if remaining > 0:
-        items += _pick_items_pareto(remaining, exclude=items)
+        items += _pick_items_weighted(remaining, exclude=items, weight_boosts=event["weight_boosts"])
 
-    # Deduplicate (should be clean already, safety net)
     items = list(dict.fromkeys(items))[:n_items]
 
     return {
@@ -129,13 +261,10 @@ def generate_order(order_id: str, timestamp: datetime) -> dict:
 
 
 def _random_timestamp(start_date: datetime) -> datetime:
-    """Generate a timestamp with realistic day-of-week and hour-of-day distribution."""
-    # Pick a day within 365 days, weighted by day-of-week
     day_offset = random.randint(0, 364)
     candidate = start_date + timedelta(days=day_offset)
-    dow = candidate.weekday()  # 0=Mon
+    dow = candidate.weekday()
 
-    # Rejection sample to weight day-of-week
     while random.random() > DOW_WEIGHTS[dow] / max(DOW_WEIGHTS):
         day_offset = random.randint(0, 364)
         candidate = start_date + timedelta(days=day_offset)
@@ -149,39 +278,42 @@ def _random_timestamp(start_date: datetime) -> datetime:
 def main():
     start_date = datetime(2024, 1, 1)
     records = []
-    for i in range(1, 2001):
+    for i in range(1, ORDER_COUNT + 1):
         ts = _random_timestamp(start_date)
         records.append(generate_order(f"ORD-{i:04d}", ts))
 
     df = pd.DataFrame(records).sort_values("timestamp").reset_index(drop=True)
 
     os.makedirs("data", exist_ok=True)
-    path = os.path.join("data", "warehouse_orders.csv")
+    path = os.path.join("data", OUTPUT_FILENAME)
     df.to_csv(path, index=False)
 
-    # ── Summary stats ──────────────────────────────────────────────────────────
-    print(f"✅ Generated {len(df)} warehouse orders → {path}\n")
-
-    print("── Segment distribution ──")
+    print(f"Generated {len(df)} warehouse orders -> {path}\n")
+    print("Segment distribution")
     print(df["segment"].value_counts().to_string())
 
-    print("\n── Top 10 most picked items (Pareto check) ──")
-    from collections import Counter
     all_items = [item for row in df["items"] for item in row.split("|")]
     counter = Counter(all_items)
     total_picks = sum(counter.values())
-    top10 = counter.most_common(10)
+    top12 = counter.most_common(12)
+
+    print("\nTop 12 most picked items")
     cumulative = 0
-    for rank, (item, count) in enumerate(top10, 1):
+    for rank, (item, count) in enumerate(top12, 1):
         cumulative += count
         pct = count / total_picks * 100
         cum_pct = cumulative / total_picks * 100
-        print(f"  #{rank:2d}  {item:<25s}  {count:4d} picks  ({pct:4.1f}%)  cumulative: {cum_pct:5.1f}%")
+        print(f"#{rank:2d} {item:<24s} {count:4d} picks ({pct:4.1f}%) cumulative: {cum_pct:5.1f}%")
 
-    print(f"\n── Top 6 items share of total picks: "
-          f"{sum(c for _, c in top10[:6]) / total_picks * 100:.1f}% ──")
-    print(f"── Order size: mean={df['num_items'].mean():.2f}, "
-          f"max={df['num_items'].max()}, min={df['num_items'].min()} ──")
+    unique_seen = len(counter.keys())
+    top5_share = sum(count for _, count in counter.most_common(5)) / total_picks * 100
+    top10_share = sum(count for _, count in counter.most_common(10)) / total_picks * 100
+    daily_counts = df.assign(order_day=pd.to_datetime(df["timestamp"]).dt.date)["order_day"].value_counts()
+    print(f"\nCatalog coverage: {unique_seen}/{len(CATALOG)} SKUs appeared in generated orders")
+    print(f"Top 5 SKU share: {top5_share:.1f}%")
+    print(f"Top 10 SKU share: {top10_share:.1f}%")
+    print(f"Daily order concentration: median={daily_counts.median():.0f}, p95={daily_counts.quantile(0.95):.0f}, max={daily_counts.max():.0f}")
+    print(f"Order size: mean={df['num_items'].mean():.2f}, max={df['num_items'].max()}, min={df['num_items'].min()}")
 
 
 if __name__ == "__main__":

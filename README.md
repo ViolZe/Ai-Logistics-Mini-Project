@@ -28,7 +28,7 @@ A B.Tech final-year project implementing a **hybrid AI system** that combines ma
 
 - **Backend**: Python 3.11, FastAPI, scikit-learn, mlxtend, httpx
 - **Frontend**: React 18, Vite, Leaflet.js, Recharts, Axios
-- **Data**: Simulated CSVs (2,000 warehouse orders, 500 deliveries)
+- **Data**: Simulated CSVs (20,000 warehouse orders, 5,000 deliveries)
 
 ---
 
@@ -49,10 +49,17 @@ pip install -r requirements.txt
 python data_gen/generate_warehouse_data.py
 python data_gen/generate_delivery_data.py
 
+# Run backend smoke tests
+python -m unittest discover tests
+
 # Start API server
 uvicorn main:app --reload --port 8000
 ```
 API docs: http://localhost:8000/docs
+
+Warehouse data note:
+- Warehouse generator now outputs `backend/data/warehouse_orders_v2.csv` (60-SKU catalog, 10x6 layout).
+- Metadata endpoint: `GET /api/meta/summary` exposes active dataset counts, model artifact status, and warehouse catalog/layout details used by the frontend.
 
 ### 2. Frontend Setup
 ```powershell
@@ -90,7 +97,7 @@ Logistics-Route-Optimisation/
 |---|---|---|
 | GET | `/api/warehouse/heatmap` | Congestion heatmap grid |
 | GET | `/api/warehouse/association-rules` | FP-Growth rules |
-| POST | `/api/warehouse/optimize-path` | TSP picking path |
+| POST | `/api/warehouse/optimize-path` | TSP picking path (min 4 valid items, improvement vs mean of 100 random baselines) |
 | POST | `/api/warehouse/predict-sequence` | Next item prediction |
 
 ### Delivery

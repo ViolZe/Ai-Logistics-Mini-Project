@@ -13,14 +13,19 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import MultiLabelBinarizer
 from sklearn.metrics import accuracy_score
+from data_registry import (
+    SEQUENCE_MLB_PATH,
+    SEQUENCE_MODEL_PATH,
+    ensure_file,
+    warehouse_orders_path,
+)
 
-DATA_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "warehouse_orders.csv")
-MODEL_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "sequence_model.pkl")
-MLB_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "sequence_mlb.pkl")
+MODEL_PATH = SEQUENCE_MODEL_PATH
+MLB_PATH = SEQUENCE_MLB_PATH
 
 
 def _load_sequences() -> list[list[str]]:
-    df = pd.read_csv(DATA_PATH)
+    df = pd.read_csv(ensure_file(warehouse_orders_path(), "Warehouse orders dataset"))
     return [row.strip().split("|") for row in df["items"]]
 
 
@@ -49,7 +54,7 @@ def train_model():
 
     X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
 
-    clf = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=-1)
+    clf = RandomForestClassifier(n_estimators=100, random_state=42, n_jobs=1)
     clf.fit(X_train, y_train)
 
     acc = accuracy_score(y_test, clf.predict(X_test))
@@ -67,6 +72,8 @@ def predict_next(current_cart: list[str]) -> list[dict]:
     """Given current cart items, predict next best picks (top-5)."""
     if not os.path.exists(MODEL_PATH):
         train_model()
+    ensure_file(MODEL_PATH, "Sequence model artifact")
+    ensure_file(MLB_PATH, "Sequence encoder artifact")
 
     with open(MODEL_PATH, "rb") as f:
         clf = pickle.load(f)
@@ -82,7 +89,7 @@ def predict_next(current_cart: list[str]) -> list[dict]:
     top_idx = np.argsort(proba)[::-1]
     results = []
     for idx in top_idx:
-        item = classes[idx]
+        item = str(classes[idx])
         if item not in current_cart:
             results.append({"item": item, "probability": round(float(proba[idx]), 4)})
         if len(results) == 5:

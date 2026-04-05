@@ -5,15 +5,14 @@ K-Means clustering of delivery points. Groups nearby deliveries into vehicle clu
 
 import pandas as pd
 import numpy as np
-import os
 from sklearn.cluster import KMeans
-from sklearn.preprocessing import StandardScaler
+from data_registry import DELIVERY_DATA_PATH, ensure_file
 
-DATA_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "delivery_data.csv")
+DATA_PATH = DELIVERY_DATA_PATH
 
 
 def _elbow_optimal_k(coords: np.ndarray, k_min: int = 2, k_max: int = 12) -> int:
-    """Find optimal K using elbow method (largest drop in inertia)."""
+    """Find K using the largest inertia drop heuristic."""
     inertias = []
     k_range = range(k_min, k_max + 1)
     for k in k_range:
@@ -34,7 +33,7 @@ def cluster_deliveries(n_clusters: int = None, delivery_ids: list[str] = None) -
     Cluster delivery points. If n_clusters is None, uses elbow method auto-detect.
     If delivery_ids provided, filter to those IDs; otherwise use full dataset.
     """
-    df = pd.read_csv(DATA_PATH)
+    df = pd.read_csv(ensure_file(DATA_PATH, "Delivery dataset"))
     if delivery_ids:
         df = df[df["delivery_id"].isin(delivery_ids)].reset_index(drop=True)
 
@@ -42,9 +41,10 @@ def cluster_deliveries(n_clusters: int = None, delivery_ids: list[str] = None) -
         return {"error": "Need at least 2 delivery points to cluster"}
 
     coords = df[["latitude", "longitude"]].values
+    auto_k_used = n_clusters is None
 
     # Auto-detect K if not provided
-    if n_clusters is None:
+    if auto_k_used:
         k_max = min(12, len(df) - 1)
         n_clusters = _elbow_optimal_k(coords, k_min=2, k_max=k_max)
 
@@ -79,5 +79,6 @@ def cluster_deliveries(n_clusters: int = None, delivery_ids: list[str] = None) -
         "total_deliveries": len(df),
         "depot_lat": float(df["depot_lat"].iloc[0]),
         "depot_lon": float(df["depot_lon"].iloc[0]),
+        "auto_k_method": "largest inertia drop" if auto_k_used else "manual selection",
         "clusters": clusters_out,
     }

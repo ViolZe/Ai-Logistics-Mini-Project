@@ -4,15 +4,13 @@ FP-Growth frequent itemset mining on warehouse order history.
 """
 
 import pandas as pd
-import os
 from mlxtend.preprocessing import TransactionEncoder
 from mlxtend.frequent_patterns import fpgrowth, association_rules
-
-DATA_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "warehouse_orders.csv")
+from data_registry import ensure_file, warehouse_orders_path
 
 
 def load_transactions() -> list[list[str]]:
-    df = pd.read_csv(DATA_PATH)
+    df = pd.read_csv(ensure_file(warehouse_orders_path(), "Warehouse orders dataset"))
     return [row.strip().split("|") for row in df["items"]]
 
 
