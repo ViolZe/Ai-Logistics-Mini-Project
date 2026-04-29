@@ -18,10 +18,56 @@ L.Icon.Default.mergeOptions({
     shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 })
 
+// ─── IndexedDB helper ───────────────────────────────────────────────────────
+const DB_NAME = 'delivery-app'
+const DB_STORE = 'optimization'
+const DB_KEY = 'last-result'
+
+function openDB() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, 1)
+        request.onupgradeneeded = (event) => {
+            event.target.result.createObjectStore(DB_STORE)
+        }
+        request.onsuccess = (event) => resolve(event.target.result)
+        request.onerror = (event) => reject(event.target.error)
+    })
+}
+
+async function saveToIDB(data) {
+    const db = await openDB()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_STORE, 'readwrite')
+        tx.objectStore(DB_STORE).put(data, DB_KEY)
+        tx.oncomplete = () => resolve()
+        tx.onerror = (event) => reject(event.target.error)
+    })
+}
+
+async function loadFromIDB() {
+    const db = await openDB()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_STORE, 'readonly')
+        const request = tx.objectStore(DB_STORE).get(DB_KEY)
+        request.onsuccess = (event) => resolve(event.target.result ?? null)
+        request.onerror = (event) => reject(event.target.error)
+    })
+}
+
+async function clearIDB() {
+    const db = await openDB()
+    return new Promise((resolve, reject) => {
+        const tx = db.transaction(DB_STORE, 'readwrite')
+        tx.objectStore(DB_STORE).delete(DB_KEY)
+        tx.oncomplete = () => resolve()
+        tx.onerror = (event) => reject(event.target.error)
+    })
+}
+// ────────────────────────────────────────────────────────────────────────────
+
 const DEPOT = [18.5204, 73.8567]
 const TRAFFIC_COLOR = { 1: 'var(--accent-green)', 2: 'var(--accent-amber)', 3: 'var(--accent-red)' }
 const TRAFFIC_LABEL = { 1: 'Low', 2: 'Medium', 3: 'High' }
-const SAVED_RESULT_KEY = 'delivery-last-optimize'
 
 function FitBounds({ routes }) {
     const map = useMap()
@@ -169,6 +215,11 @@ export default function DeliveryPage() {
         }
     }, [])
 
+    // One-time migration cleanup: remove stale localStorage key from old storage strategy
+    useEffect(() => {
+        window.localStorage.removeItem('delivery-last-optimize')
+    }, [])
+
     useEffect(() => {
         let cancelled = false
 
@@ -181,10 +232,15 @@ export default function DeliveryPage() {
                 }
             } catch (error) {
                 if (error.response?.status === 404 && !cancelled) {
-                    const cached = window.localStorage.getItem(SAVED_RESULT_KEY)
-                    if (cached) {
-                        setResult(JSON.parse(cached))
-                        setShowMap(true)
+                    // API has no result — try IndexedDB fallback
+                    try {
+                        const cached = await loadFromIDB()
+                        if (cached && !cancelled) {
+                            setResult(cached)
+                            setShowMap(true)
+                        }
+                    } catch (idbError) {
+                        console.warn('IndexedDB read failed:', idbError.message)
                     }
                 } else if (!cancelled) {
                     toast.error(`Could not restore saved routes: ${error.response?.data?.detail || error.message}`)
@@ -198,10 +254,12 @@ export default function DeliveryPage() {
         }
     }, [])
 
+    // Save full result to IndexedDB — no geometry stripping needed, no size limit
     useEffect(() => {
-        if (result) {
-            window.localStorage.setItem(SAVED_RESULT_KEY, JSON.stringify(result))
-        }
+        if (!result) return
+        saveToIDB(result).catch((err) => {
+            console.warn('IndexedDB write failed:', err.message)
+        })
     }, [result])
 
     const trainModel = useCallback(async () => {
@@ -220,6 +278,7 @@ export default function DeliveryPage() {
     const runOptimize = useCallback(async () => {
         setLoad('optimize', true)
         setResult(null)
+        await clearIDB() // Clear stale cached result before starting a new optimization
         try {
             const payload = {}
             if (nClusters) payload.n_clusters = parseInt(nClusters, 10)
