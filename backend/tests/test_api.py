@@ -19,6 +19,10 @@ class ReliabilityApiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.delivery_ids = pd.read_csv(DELIVERY_DATA_PATH)["delivery_id"].head(25).tolist()
 
+    # ------------------------------------------------------------------
+    # Meta
+    # ------------------------------------------------------------------
+
     def test_meta_summary_reports_active_dataset_counts(self):
         response = client.get("/api/meta/summary")
         self.assertEqual(response.status_code, 200)
@@ -28,6 +32,41 @@ class ReliabilityApiTests(unittest.TestCase):
         self.assertEqual(len(data["warehouse_catalog_items"]), len(PRODUCTS))
         self.assertGreater(data["datasets"]["warehouse"]["rows"], 0)
         self.assertGreater(data["datasets"]["delivery"]["rows"], 0)
+
+    # ------------------------------------------------------------------
+    # Warehouse — layout endpoint (NEW)
+    # ------------------------------------------------------------------
+
+    def test_warehouse_layout_returns_graph_structure(self):
+        response = client.get("/api/warehouse/layout")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertIn("nodes", data)
+        self.assertIn("edges", data)
+        self.assertIn("depot", data)
+        self.assertIn("grid", data)
+        self.assertIn("cell_px", data)
+
+        # Depot node must be present
+        self.assertEqual(data["depot"]["id"], [-1, -1])
+
+        # Grid dimensions must match catalog
+        self.assertEqual(data["grid"]["aisles"], 10)
+        self.assertEqual(data["grid"]["shelves"], 6)
+
+        # At least one shelf node per product
+        shelf_nodes = [n for n in data["nodes"] if n["type"] == "shelf"]
+        self.assertGreaterEqual(len(shelf_nodes), len(PRODUCTS))
+
+        # All edges have a weight
+        for edge in data["edges"]:
+            self.assertIn("weight", edge)
+            self.assertGreater(edge["weight"], 0)
+
+    # ------------------------------------------------------------------
+    # Warehouse — heatmap with congestion_edges (ENHANCED)
+    # ------------------------------------------------------------------
 
     def test_heatmap_shape_and_catalog_coverage(self):
         response = client.get("/api/warehouse/heatmap")
@@ -40,21 +79,87 @@ class ReliabilityApiTests(unittest.TestCase):
         self.assertTrue(all(len(row) == 6 for row in data["grid"]))
         self.assertEqual(len(data["items"]), len(PRODUCTS))
 
+    def test_heatmap_returns_congestion_edges(self):
+        response = client.get("/api/warehouse/heatmap")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+
+        self.assertIn("congestion_edges", data)
+        self.assertIsInstance(data["congestion_edges"], list)
+        self.assertGreater(len(data["congestion_edges"]), 0)
+
+        # Each edge has correct structure
+        first_edge = data["congestion_edges"][0]
+        self.assertIn("edge", first_edge)
+        self.assertIn("score", first_edge)
+        self.assertEqual(len(first_edge["edge"]), 2)
+        self.assertGreaterEqual(first_edge["score"], 0.0)
+        self.assertLessEqual(first_edge["score"], 1.0)
+
+        # Edges must be sorted by score descending
+        scores = [e["score"] for e in data["congestion_edges"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+
+    # ------------------------------------------------------------------
+    # Warehouse — optimize-path (ENHANCED)
+    # ------------------------------------------------------------------
+
     def test_optimize_path_rejects_too_few_items(self):
         response = client.post("/api/warehouse/optimize-path", json={"items": PRODUCTS[:3]})
         self.assertEqual(response.status_code, 400)
         self.assertIn("At least 4 valid items", response.json()["detail"])
 
-    def test_optimize_path_returns_baseline_statistics(self):
+    def test_optimize_path_returns_new_response_fields(self):
         response = client.post("/api/warehouse/optimize-path", json={"items": PRODUCTS[:5]})
         self.assertEqual(response.status_code, 200)
         data = response.json()
 
+        # Legacy fields still present
         self.assertEqual(data["baseline_random_trials"], 100)
         self.assertGreater(data["baseline_random_mean_distance_units"], 0)
         self.assertIn("baseline_random_distance_units", data)
         self.assertIn("baseline_random_std_distance_units", data)
         self.assertEqual(data["grid_size"], {"aisles": 10, "shelves": 6})
+
+        # NEW fields
+        self.assertIn("algorithm", data)
+        self.assertIn("OR-Tools TSP", data["algorithm"] + "NearestNeighbor")  # either is valid
+        self.assertIn("congestion_score", data)
+        self.assertGreaterEqual(data["congestion_score"], 0.0)
+        self.assertIn("path_node_coords", data)
+        self.assertIsInstance(data["path_node_coords"], list)
+        self.assertGreater(len(data["path_node_coords"]), 0)
+
+        # Each path_node_coord has x, y, node
+        first_coord = data["path_node_coords"][0]
+        self.assertIn("node", first_coord)
+        self.assertIn("x", first_coord)
+        self.assertIn("y", first_coord)
+
+    def test_optimize_path_congestion_penalty_query_param(self):
+        """Congestion penalty param accepted without error at both extremes."""
+        for penalty in [0.5, 3.0]:
+            response = client.post(
+                f"/api/warehouse/optimize-path?congestion_penalty={penalty}",
+                json={"items": PRODUCTS[:5]},
+            )
+            self.assertEqual(response.status_code, 200, msg=f"Failed at penalty={penalty}")
+            data = response.json()
+            self.assertIn("algorithm", data)
+            self.assertGreater(data["optimized_distance_units"], 0)
+
+    def test_optimize_path_congestion_penalty_body_param(self):
+        """Congestion penalty can also be passed in the request body."""
+        response = client.post(
+            "/api/warehouse/optimize-path",
+            json={"items": PRODUCTS[:6], "congestion_penalty": 2.0},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("algorithm", response.json())
+
+    # ------------------------------------------------------------------
+    # Delivery
+    # ------------------------------------------------------------------
 
     def test_cluster_rejects_too_small_filtered_input(self):
         response = client.post("/api/delivery/cluster", json={"delivery_ids": self.delivery_ids[:1]})

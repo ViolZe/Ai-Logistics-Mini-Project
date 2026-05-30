@@ -17,13 +17,15 @@ app = FastAPI(
     description=(
         "A hybrid AI system combining machine learning and classical optimization "
         "algorithms for warehouse picking route optimization and last-mile delivery "
-        "route planning using VRP with K-Means clustering.\n\n"
-        "**Module 1** — Warehouse: FP-Growth association rules, sequence prediction, "
-        "nearest-neighbor path optimization, congestion heatmap.\n\n"
+        "route planning.\n\n"
+        "**Module 1** — Warehouse: FP-Growth association rules, Random Forest sequence "
+        "prediction, NetworkX aisle graph + A\\* pairwise distances, OR-Tools TSP "
+        "(`GUIDED_LOCAL_SEARCH`, 2 s limit), time-aware congestion heatmap with "
+        "`congestion_edges` overlay.\n\n"
         "**Module 2** — Delivery: K-Means clustering, Gradient Boosting ETA prediction, "
         "Clarke-Wright VRP solver, OSRM road-network routing."
     ),
-    version="1.0.0",
+    version="2.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
 )

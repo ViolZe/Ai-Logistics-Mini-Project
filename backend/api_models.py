@@ -86,6 +86,7 @@ class PredictSequenceResponse(BaseModel):
 
 class PathRequest(BaseModel):
     items: list[str]
+    congestion_penalty: Optional[float] = None
 
 
 class PathCoordinate(BaseModel):
@@ -94,15 +95,26 @@ class PathCoordinate(BaseModel):
     shelf: int
 
 
+class PathNodeCoord(BaseModel):
+    """Full A*-expanded node in pixel space."""
+    node: list[int]
+    x: float
+    y: float
+    item: Optional[str] = None
+
+
 class PathOptimizeResponse(BaseModel):
     optimized_order: list[str]
     path_coordinates: list[PathCoordinate]
+    path_node_coords: list[PathNodeCoord] = []
     optimized_distance_units: float
     baseline_random_distance_units: float
     baseline_random_mean_distance_units: float
     baseline_random_std_distance_units: float
     baseline_random_trials: int
     improvement_percent: float
+    congestion_score: float = 0.0
+    algorithm: str = "OR-Tools TSP"
     unknown_items: list[str]
     warehouse_layout: dict[str, tuple[int, int]]
     grid_size: GridSize
@@ -112,8 +124,14 @@ class HeatmapItem(BaseModel):
     item: str
     aisle: int
     shelf: int
-    pick_count: int
+    pick_count: float
     intensity: float
+
+
+class CongestionEdge(BaseModel):
+    """A pair of adjacent shelf positions and their mean congestion score."""
+    edge: list[list[int]]   # [[aisle_a, shelf_a], [aisle_b, shelf_b]]
+    score: float
 
 
 class HeatmapResponse(BaseModel):
@@ -121,6 +139,40 @@ class HeatmapResponse(BaseModel):
     items: list[HeatmapItem]
     total_picks: int
     grid_size: GridSize
+    congestion_edges: list[CongestionEdge] = []
+
+
+class WarehouseLayoutNode(BaseModel):
+    id: list[int]
+    x: float
+    y: float
+    type: str   # "shelf" | "corridor" | "depot"
+    item: Optional[str] = None
+
+
+class WarehouseLayoutEdge(BaseModel):
+    u: list[int]
+    v: list[int]
+    weight: float
+
+
+class WarehouseLayoutDepot(BaseModel):
+    id: list[int]
+    x: float
+    y: float
+
+
+class WarehouseLayoutCellPx(BaseModel):
+    w: int
+    h: int
+
+
+class WarehouseLayoutResponse(BaseModel):
+    nodes: list[WarehouseLayoutNode]
+    edges: list[WarehouseLayoutEdge]
+    depot: WarehouseLayoutDepot
+    grid: GridSize
+    cell_px: WarehouseLayoutCellPx
 
 
 class FrequentItemset(BaseModel):
